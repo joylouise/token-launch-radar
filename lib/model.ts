@@ -325,6 +325,48 @@ const CORE_ACTION: Record<Playbook, (name: string, chainLabel: string) => string
     `Use ${name}'s core product on ${chain} from one consistent wallet, 2–3 real actions a week for 6–8 weeks; in a pre-token protocol the record that counts is regular, varied use, not one large deposit.`,
 };
 
+/** Step 3 of the plan, per playbook: the second, different action that deepens the record. */
+const DEEPEN: Record<Playbook, (name: string, tx: string, chains: number) => string> = {
+  dex: (name, tx, n) =>
+    `Add a second leg (10 minutes a week, ${tx} a transaction): provide a small slice of liquidity to one of ${name}'s core pools alongside your swaps, so the wallet reads as both trader and liquidity provider, and keep a dated log of hashes.`,
+  lending: (name, tx, n) =>
+    `Widen the footprint (10 minutes a week, ${tx} a transaction): open a second, smaller supply position in a different market of ${name} than your main one, so the account is diversified across its book, and log every supply and repay with dates.`,
+  yield: (name, tx, n) =>
+    `Add a second vault (10 minutes a week, ${tx} a transaction): split 20–30% of the position into another of ${name}'s vaults with a different risk profile, so your history spans its range instead of a single strategy, and note the switch dates in a log.`,
+  curator: (name, tx, n) =>
+    `Follow the curator's hand (10 minutes a week, ${tx} a transaction): when ${name} opens or rebalances a vault, move a small part of your allocation with it within the same week — allocators who track the curator's own moves are the easiest to tell from parked money.`,
+  perps: (name, tx, n) =>
+    `Broaden the tape (10 minutes a week, ${tx} a transaction): trade a second market on ${name} at the same small size, and post one limit order a week alongside your market trades, so the record shows more than one kind of flow.`,
+  rwa: (name, tx, n) =>
+    `Go one product deeper (about 20 minutes, one-off, ${tx} a transaction): if ${name} offers a second asset or a longer tenor, take the smallest available slice of it too — holding two of its products is a far rarer record than one.`,
+  infra: (name, tx, n) =>
+    `Use the second surface (10 minutes a week, ${tx} a transaction): if ${name} ships an API, a bridge or a second integration, route one action a week through that instead of the main one, and keep request or transaction references in a dated log.`,
+  consumer: (name, tx, n) =>
+    `Complete the loop (10 minutes a week, ${tx} a transaction): use a second feature of ${name} you skipped at onboarding — a referral, a profile action, a social or settings flow — so the account looks lived-in rather than farmed, and keep your activity dates in a simple log.`,
+  generic: (name, tx, n) =>
+    `Deepen the record (10 minutes a week, ${tx} a transaction): add a second action the protocol offers — a second market, pool or chain among its ${n > 1 ? n + ' chains' : 'listed chain'} — and keep a simple log of dates and transaction hashes; if a points or season programme opens, this log is your proof of early use.`,
+};
+
+/** Step 4 of the plan: staying eligible. Three styles, picked deterministically per protocol. */
+const STAY: ((name: string, ageNote: string) => string)[] = [
+  (name, ageNote) =>
+    `Stay eligible (about 10 minutes a week, near-zero cost): never let the position sit fully idle for more than two weeks, and never drain it to zero — snapshot-style eligibility checks reward wallets that were still active and still holding when they ran. ${ageNote}`,
+  (name, ageNote) =>
+    `Keep the wallet warm (about 10 minutes a week, near-zero cost): refresh the position on a steady rhythm — a small top-up or rebalance every week or two, always from the same wallet — because eligibility snapshots tend to favour wallets with an unbroken recent-activity streak. ${ageNote}`,
+  (name, ageNote) =>
+    `Stay on the radar between actions (about 10 minutes a week, near-zero cost): keep a small balance parked in ${name} at all times and check in weekly — a claim, a vote or a one-tap action — so any activity-based snapshot in any given week finds this wallet present. ${ageNote}`,
+];
+
+/** A stable per-protocol pick (FNV-1a over the slug), so plans vary but never change between runs. */
+function slugPick(slug: string, count: number): number {
+  let h = 2166136261;
+  for (let i = 0; i < slug.length; i++) {
+    h ^= slug.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return (h >>> 0) % count;
+}
+
 /** The five-step farm plan for one scored protocol. Every step carries a cost and a time. */
 export function farmSteps(scored: Scored): string[] {
   const p = scored.protocol;
@@ -339,8 +381,8 @@ export function farmSteps(scored: Scored): string[] {
   return [
     `Set up (about 30 minutes, one-off): create a fresh wallet for ${p.name}, fund it on ${cost.label} with ${band} of working capital plus gas money — a transaction there costs ${cost.tx}, so keep at least 20 transactions of gas in reserve.`,
     CORE_ACTION[play](p.name, cost.label),
-    `Deepen the record (10 minutes a week, ${cost.tx} a transaction): add a second action the protocol offers — a second market, pool or chain among its ${p.chains.length > 1 ? p.chains.length + ' chains' : 'listed chain'} — and keep a simple log of dates and transaction hashes; if a points or season programme opens, this log is your proof of early use.`,
-    `Stay eligible (about 10 minutes a week, near-zero cost): never let the position sit fully idle for more than two weeks, and never drain it to zero — snapshot-style eligibility checks reward wallets that were still active and still holding when they ran. ${ageNote}`,
+    DEEPEN[play](p.name, cost.tx, p.chains.length),
+    STAY[slugPick(p.slug, STAY.length)](p.name, ageNote),
     `Be launch-ready (total budget ${band} plus roughly $10–60 of fees over 6–8 weeks): follow ${p.name}'s official channels weekly, and when a token or claim is announced, act from this same wallet inside the first claim window — claims for early users are usually measured in weeks, not months.`,
   ];
 }
