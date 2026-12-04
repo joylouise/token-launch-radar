@@ -51,13 +51,23 @@
   var catBits = D.categories.slice(0, 10).map(function (c) {
     return '<span><b>' + esc(c.category) + '</b> ×' + c.multiple.toFixed(2) + ' (' + c.peers + ' peers)</span>';
   }).join('');
+  var setAside = D.counts.pre_token - D.counts.board_rows;
+  var factors = [
+    ['Category multiple', 'Median cap / TVL of the live peers in the same pricing family — winsorised to ×0.10–×15, then shrunk toward the market-wide ×' + D.global_multiple.toFixed(2) + ' in proportion to how few peers stand behind it'],
+    ['Growth', 'The snapshot\u2019s seven-day TVL change, clamped to \u221250%\u2026+100% and passed into the value at weight 0.6'],
+    ['Maturity', '×0.75 on day one, rising to ×1.25 over four full tokenless years (1,460 days listed)'],
+    ['Reach', '+3% for each extra chain past the first, up to ten extra chains'],
+  ].map(function (f) {
+    return '<div class="factor"><div class="fk">' + esc(f[0]) + '</div><div class="fv">' + esc(f[1]) + '</div></div>';
+  }).join('');
   el('model').innerHTML =
     '<h2>How the board is priced — comparables, not guesses</h2>' +
     '<p>Each pre-token protocol is priced off the protocols in its own category whose token already trades: ' +
     '<code>implied = TVL × category multiple × growth factor × maturity factor × reach factor</code>. ' +
-    'The category multiple is the median market-cap / TVL of its live peers — categories that name the same business (curators and allocators; yield and its aggregators) share one peer pool — winsorised to ×0.10–×15 and shrunk toward the market-wide ×' +
-    D.global_multiple.toFixed(2) + ' when a category has few peers). Growth uses the snapshot\u2019s seven-day TVL change (clamped to \u221250%\u2026+100%, weight 0.6); ' +
-    'maturity rises from ×0.75 to ×1.25 over four tokenless years; reach adds 3% per extra chain, up to ten. No protocol name is ever special-cased — open any row to see its own arithmetic.</p>' +
+    'Categories that name the same business (curators and allocators; yield and its aggregators) share one peer pool. ' +
+    'No protocol name is ever special-cased — open any row to see its own arithmetic, and the live peers it was priced from.</p>' +
+    '<div class="factors">' + factors + '</div>' +
+    '<p class="screen-note">The launch screen: of the ' + D.counts.pre_token + ' pre-token protocols in the snapshot, ' + setAside + ' are set aside by the same screen the watchlist itself uses — derivative categories, wrapped or staked products, exchange house brands, versioned re-releases — and ' + D.counts.board_rows + ' are ranked below.</p>' +
     '<div class="cats">' + catBits + '</div>';
 
   // --- controls ---------------------------------------------------------------
@@ -98,7 +108,7 @@
     var rows = visible();
     el('shown').textContent = 'Showing ' + rows.length + ' of ' + D.rows.length + ' protocols';
     var html = '<table><thead><tr>' +
-      '<th>#</th><th class="name">Protocol</th><th class="name">Category</th><th>TVL</th><th>7d</th><th>Age</th><th>Multiple</th><th>Implied value</th>' +
+      '<th>#</th><th class="name">Protocol</th><th class="name">Category</th><th>TVL</th><th>7d</th><th>Age</th><th>Chains</th><th>Multiple</th><th>Implied value</th>' +
       '</tr></thead><tbody>';
     rows.forEach(function (r) {
       html += '<tr data-slug="' + esc(r.slug) + '"><td>' + r.rank + '</td>' +
@@ -107,6 +117,7 @@
         '<td class="num">' + usdShort(r.tvl_usd) + '</td>' +
         '<td>' + pct(r.change_7d) + '</td>' +
         '<td>' + ageLabel(r.age_days) + '</td>' +
+        '<td class="num">' + (r.chains ? r.chains.length : 0) + '</td>' +
         '<td class="num">×' + r.category_multiple.toFixed(2) + '</td>' +
         '<td class="val">' + usd(r.implied_value_usd) + '</td></tr>';
     });
@@ -131,6 +142,18 @@
     D.rows.forEach(function (x) { if (x.slug === slug) r = x; });
     if (!r) return;
     var steps = r.farm_steps.map(function (s) { return '<li>' + esc(s) + '</li>'; }).join('');
+    var fam = null;
+    D.categories.forEach(function (c) { if (c.category === r.pricing_family) fam = c; });
+    var peerStrip = '';
+    if (fam && fam.top_peers && fam.top_peers.length) {
+      var bits = fam.top_peers.map(function (p) {
+        return '<span><b>' + esc(p.name) + '</b> ×' + p.multiple.toFixed(2) + ' <span class="ps-cap">(' + usdShort(p.mcap_usd) + ' cap)</span></span>';
+      }).join('');
+      peerStrip =
+        '<div class="peer-strip"><div class="ps-head">Priced from live peers — pricing family <b>' + esc(fam.category) + '</b>: ' +
+        'raw median <b>×' + fam.raw_median_multiple.toFixed(2) + '</b> across ' + fam.peers + ' peers, shrunk to the <b>×' + fam.multiple.toFixed(2) + '</b> used above. The largest peers:</div>' +
+        '<div class="ps-list">' + bits + '</div></div>';
+    }
     el('detail').innerHTML =
       '<button class="close" id="detail-close">Close</button>' +
       '<h2>#' + r.rank + ' — ' + esc(r.name) + (r.watchlist ? '<span class="badge">WATCHLIST</span>' : '') + '</h2>' +
@@ -142,6 +165,7 @@
       '<div class="cell"><div class="k">7d TVL change</div><div class="v">' + (r.change_7d === null ? 'n/a' : (r.change_7d >= 0 ? '+' : '') + r.change_7d.toFixed(1) + '%') + '</div></div>' +
       '</div>' +
       '<div class="formula">The working: <b>' + usd(r.tvl_usd) + '</b> TVL × <b>' + r.category_multiple.toFixed(2) + '</b> (category multiple from ' + r.category_peers + ' live peer' + (r.category_peers === 1 ? '' : 's') + ' in its pricing family) × <b>' + r.growth_mult.toFixed(2) + '</b> growth × <b>' + r.maturity_mult.toFixed(2) + '</b> maturity × <b>' + r.reach_mult.toFixed(2) + '</b> reach = <b>' + usd(r.implied_value_usd) + '</b></div>' +
+      peerStrip +
       '<h3>How to farm it — the plan</h3><ol>' + steps + '</ol>';
     el('detail-wrap').hidden = false;
     el('detail-close').addEventListener('click', closeDetail);

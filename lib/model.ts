@@ -357,6 +357,19 @@ const STAY: ((name: string, ageNote: string) => string)[] = [
     `Stay on the radar between actions (about 10 minutes a week, near-zero cost): keep a small balance parked in ${name} at all times and check in weekly — a claim, a vote or a one-tap action — so any activity-based snapshot in any given week finds this wallet present. ${ageNote}`,
 ];
 
+/** Step 5's closing sentence, per playbook: what this line of business usually keys its claim on. */
+const LAUNCH_TAIL: Record<Playbook, string> = {
+  dex: 'For a swap venue, the claim will most likely key on volume traded and liquidity supplied, so keep both legs of this record alive until the window closes.',
+  lending: 'For a lending market, the claim will most likely key on balance supplied and time in the market, so leave the deposit untouched until the window closes.',
+  yield: 'For a yield vault, the claim will most likely key on shares held and how long they were held, so sit on the position until the window closes.',
+  curator: "For a curated vault, the claim will most likely key on the allocation and how steadily it stayed, so keep the money with the curator until the window closes.",
+  perps: 'For a perps venue, the claim will most likely key on fees paid and active trading days, so keep the light, steady rhythm going until the window closes.',
+  rwa: 'For a real-world-asset product, the claim will most likely key on holdings at the record date, so keep the position settled and your KYC current until the window closes.',
+  infra: 'For an infrastructure protocol, the claim will most likely key on usage from this wallet, so keep the regular calls going until the window closes.',
+  consumer: 'For a consumer app, the claim will most likely key on genuine active days, so keep using it like a normal user until the window closes.',
+  generic: "Whatever the claim keys on — activity, balance or time — it will be measured from this wallet's record, so keep that record unbroken until the window closes.",
+};
+
 /** A stable per-protocol pick (FNV-1a over the slug), so plans vary but never change between runs. */
 function slugPick(slug: string, count: number): number {
   let h = 2166136261;
@@ -383,7 +396,7 @@ export function farmSteps(scored: Scored): string[] {
     CORE_ACTION[play](p.name, cost.label),
     DEEPEN[play](p.name, cost.tx, p.chains.length),
     STAY[slugPick(p.slug, STAY.length)](p.name, ageNote),
-    `Be launch-ready (total budget ${band} plus roughly $10–60 of fees over 6–8 weeks): follow ${p.name}'s official channels weekly, and when a token or claim is announced, act from this same wallet inside the first claim window — claims for early users are usually measured in weeks, not months.`,
+    `Be launch-ready (total budget ${band} plus roughly $10–60 of fees over 6–8 weeks): follow ${p.name}'s official channels weekly, and when a token or claim is announced, act from this same wallet inside the first claim window — claims for early users are usually measured in weeks, not months. ${LAUNCH_TAIL[play]}`,
   ];
 }
 
@@ -399,6 +412,7 @@ export interface BoardRow {
   implied_value_usd: number;
   farm_steps: string[];
   category: string | null;
+  pricing_family: string;
   chains: string[];
   tvl_usd: number;
   change_7d: number | null;
@@ -420,6 +434,14 @@ export interface LiveRow {
   multiple: number;
 }
 
+/** One live peer of a pricing family, named so the detail view can show the actual evidence. */
+export interface FamilyPeer {
+  name: string;
+  /** The peer's own cap/TVL, winsorised into the model's band exactly as buildPricing takes it. */
+  multiple: number;
+  mcap_usd: number;
+}
+
 /** Everything the dashboard renders, written by main.ts as window.RADAR. */
 export interface RadarData {
   model_version: string;
@@ -428,7 +450,7 @@ export interface RadarData {
   floor_usd: number;
   counts: { protocols: number; pre_token: number; watchlist: number; board_rows: number; live_set_aside: number };
   global_multiple: number;
-  categories: { category: string; peers: number; multiple: number }[];
+  categories: { category: string; peers: number; multiple: number; raw_median_multiple: number; top_peers: FamilyPeer[] }[];
   rows: BoardRow[];
   peers: LiveRow[];
 }
@@ -467,6 +489,7 @@ export function buildBoard(snapshot: Snapshot, model: ModelConstants = MODEL): B
     implied_value_usd: s.implied_value_usd,
     farm_steps: farmSteps(s),
     category: s.protocol.category,
+    pricing_family: pricingFamily(s.protocol.category),
     chains: s.protocol.chains,
     tvl_usd: s.protocol.tvl_usd,
     change_7d: s.protocol.change_7d,
@@ -495,6 +518,25 @@ export function buildRadar(snapshot: Snapshot, model: ModelConstants = MODEL): {
     }))
     .sort((a, b) => b.mcap_usd - a.mcap_usd)
     .slice(0, 24);
+  // The largest live peers of each pricing family, named: the detail view shows them as the
+  // evidence behind the family's multiple. Ratios are winsorised exactly as buildPricing's.
+  const peersByFamily = new Map<string, FamilyPeer[]>();
+  for (const p of snapshot.protocols) {
+    if (p.mcap_usd === null || p.tvl_usd <= 0) continue;
+    const family = pricingFamily(p.category);
+    const peer: FamilyPeer = {
+      name: p.name,
+      multiple: round4(clamp(p.mcap_usd / p.tvl_usd, model.multiple_floor, model.multiple_cap)),
+      mcap_usd: p.mcap_usd,
+    };
+    const list = peersByFamily.get(family);
+    if (list === undefined) peersByFamily.set(family, [peer]);
+    else list.push(peer);
+  }
+  for (const list of peersByFamily.values()) {
+    list.sort((a, b) => b.mcap_usd - a.mcap_usd || (a.name < b.name ? -1 : 1));
+    list.splice(6);
+  }
   const radar: RadarData = {
     model_version: MODEL_VERSION,
     as_of: snapshot.as_of,
@@ -509,7 +551,13 @@ export function buildRadar(snapshot: Snapshot, model: ModelConstants = MODEL): {
     },
     global_multiple: round4(pricing.global_multiple),
     categories: [...pricing.by_category.values()]
-      .map((c) => ({ category: c.category, peers: c.peers, multiple: round4(c.multiple) }))
+      .map((c) => ({
+        category: c.category,
+        peers: c.peers,
+        multiple: round4(c.multiple),
+        raw_median_multiple: round4(c.raw_median_multiple),
+        top_peers: peersByFamily.get(c.category) ?? [],
+      }))
       .sort((a, b) => b.peers - a.peers || (a.category < b.category ? -1 : 1)),
     rows: board,
     peers,
