@@ -21,6 +21,7 @@
 <main>
   <section class="stats" id="stats" aria-label="Board statistics"></section>
   <section class="model" id="model" aria-label="How the board is priced"></section>
+  <section class="validation" id="validation" aria-label="Held-out validation of the model"></section>
   <section class="controls" aria-label="Board controls">
     <label>Search <input id="q" type="search" placeholder="Protocol name or slug"></label>
     <label>Category <select id="cat"></select></label>
@@ -32,12 +33,15 @@
         <option value="tvl">TVL</option>
         <option value="growth">7d growth</option>
         <option value="age">Age (oldest first)</option>
+        <option value="odds">Token odds</option>
+        <option value="weighted">Odds-weighted value</option>
       </select>
     </label>
     <label class="check"><input id="watch" type="checkbox"> Watchlist only</label>
     <span class="shown" id="shown"></span>
   </section>
   <section id="board-table" aria-label="The ranked board"></section>
+  <section class="accounting" id="accounting" aria-label="Full-universe accounting"></section>
   <section class="peers" id="peers" aria-label="Live-token peers"></section>
 </main>
 <div class="detail-wrap" id="detail-wrap" hidden>
