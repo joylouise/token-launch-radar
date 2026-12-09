@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Falcon Token Launch Radar — pre-token protocols priced from comparables</title>
+<title>Falcon Token Launch Radar — pre-token protocols priced on a fitted size curve</title>
 <link rel="stylesheet" href="app.css">
 </head>
 <body>
@@ -13,15 +13,16 @@
     <div class="mark" aria-hidden="true">F</div>
     <div>
       <h1>Falcon Token Launch Radar</h1>
-      <p class="tagline">Pre-token protocols, priced from the market's own comparables — by Vivid Falcon Labs</p>
+      <p class="tagline">Pre-token protocols, priced on a size curve fitted to the market's own priced peers — by Vivid Falcon Labs</p>
     </div>
   </div>
   <div class="snapshot-meta" id="snapshot-meta"></div>
 </header>
 <main>
-  <section class="stats" id="stats" aria-label="Board statistics"></section>
+  <section class="stats" id="stats" aria-label="Validation at a glance"></section>
+  <section class="acctbar" id="acctbar" aria-label="Universe accounting, compact"></section>
   <section class="model" id="model" aria-label="How the board is priced"></section>
-  <section class="validation" id="validation" aria-label="Held-out validation of the model"></section>
+  <section class="validation" id="validation" aria-label="The model tournament"></section>
   <section class="controls" aria-label="Board controls">
     <label>Search <input id="q" type="search" placeholder="Protocol name or slug"></label>
     <label>Category <select id="cat"></select></label>
@@ -35,10 +36,18 @@
         <option value="age">Age (oldest first)</option>
         <option value="odds">Token odds</option>
         <option value="weighted">Odds-weighted value</option>
+        <option value="net">Verdict — net</option>
+        <option value="nethour">Net per hour</option>
+        <option value="rangewidth">Rank-range width</option>
       </select>
     </label>
     <label class="check"><input id="watch" type="checkbox"> Watchlist only</label>
+    <span class="vchips" id="vchips" role="group" aria-label="Filter by farm verdict"></span>
     <span class="shown" id="shown"></span>
+    <span class="exports">
+      <button type="button" id="exp-csv">Export CSV</button>
+      <button type="button" id="exp-json">Export JSON</button>
+    </span>
   </section>
   <section id="board-table" aria-label="The ranked board"></section>
   <section class="accounting" id="accounting" aria-label="Full-universe accounting"></section>
@@ -48,7 +57,7 @@
   <div class="detail-card" id="detail" role="dialog" aria-label="Protocol detail"></div>
 </div>
 <footer>
-  <p>Implied value is this radar's own claim, priced from a sealed DefiLlama snapshot — it is not a prediction that a token will be issued, or when. Figures: snapshot TVL, seven-day TVL change, days listed, chain count, and category comparables only.</p>
+  <p>Implied value is this radar's own claim, priced from a sealed DefiLlama snapshot — it is not a prediction that a token will be issued, or when. Figures: snapshot TVL, seven-day TVL change, days listed, chain count, and the priced peers only.</p>
 </footer>
 <script src="../data.js"></script>
 <script src="app.js"></script>

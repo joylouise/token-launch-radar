@@ -8,16 +8,15 @@ Falcon Token Launch Radar, by Vivid Falcon Labs: a ranked board of 201 pre-token
 
 ## How the board is priced
 
-No flat TVL multiple, and no hand-picked names. For every category, the protocols whose token already trades reveal what the market pays per dollar of TVL; a pre-token protocol is priced off that evidence:
+No flat TVL multiple, and no hand-picked names. The protocols whose token already trades reveal what the market pays at each size; a pre-token protocol is priced off that evidence, on a curve fitted freely to the snapshot's 128 priced peers:
 
 ```
-implied = TVL × category multiple × growth factor × maturity factor × reach factor
+implied = 10^(2.807 + 0.552 × log10 TVL)        (Huber-robust fit)
 ```
 
-- **Category multiple** — the median market-cap / TVL of the category's live peers, winsorised to ×0.10–×15 and shrunk toward the market-wide median when a category has few peers. Categories that name the same business (curators and on-chain allocators; yield and its aggregators) share one peer pool.
-- **Growth factor** — the snapshot's seven-day TVL change, clamped to −50%…+100%, weight 0.6.
-- **Maturity factor** — ×0.75 on day one rising to ×1.25 over four tokenless years.
-- **Reach factor** — +3% per additional chain, up to ten.
+Market cap does not grow in proportion to TVL — the fitted slope is 0.55, not 1 — so the fair cap/TVL multiple falls as TVL grows. Every candidate adjustment (category effects, growth, age, reach, a placebo) had to earn its place in a forward-selection tournament scored out-of-fold, leave-one-out and walk-forward; none survived, so the curve alone is the price and the dashboard prints the losing table. The price this replaces — a category-median multiple with growth, maturity and reach factors — is still computed and printed as the baseline the curve had to beat (held-out miss ×4.60 against the curve's ×3.51).
+
+Each row also carries a value range (the P25–P75 and P10–P90 bands of the fit's held-out residuals, with their measured coverage printed on the page), a token-launch odds figure from a second tournament-selected model (five-fold Brier 0.179, AUC 0.81), and a costed farm plan with a Farm / Marginal / Skip verdict. The dashboard refits the curve in the browser from the peer data shipped with the page and reports how closely it reproduces the build's board.
 
 Every row of the dashboard shows its own arithmetic, and the live peers the prices come from are listed on the page, set aside from the board they priced.
 
