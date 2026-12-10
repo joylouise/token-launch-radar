@@ -452,10 +452,9 @@ export const FARM = {
   farmers: 10_000,
   /** Capital carry charged against the position, per year (a T-bill proxy). */
   carry_rate: 0.05,
-  /** The farmer's hands-on hour, valued at $25: a farm must clear the
-   * T-bill carry AND $25 an hour before it is called a farm. A stated
-   * assumption, not a market figure — the cash net is printed alongside,
-   * so the hurdle's effect on every row is visible. */
+  /** The farmer's hands-on hour, valued at $25: a separate screen on every
+   * row — the Farm verdict reads the cash net, and the hurdle's result is
+   * printed alongside it, so the hurdle's effect on every row is visible. */
   time_hurdle_usd_per_hour: 25,
 };
 
@@ -509,8 +508,12 @@ export interface FarmEcon extends FarmCosting {
   gross_usd: number;
   net_usd: number;
   /** Cash net after charging the farmer's hands-on hours at
-   * FARM.time_hurdle_usd_per_hour: the number the Farm verdict is read from. */
+   * FARM.time_hurdle_usd_per_hour: the separate hurdle screen's number,
+   * printed on the row next to the cash net — never the verdict. */
   net_after_time_usd: number;
+  /** Whether the plan also clears the full hurdle (T-bill carry AND $25/hr
+   * of hands-on time): a disclosed screen on the row, not the verdict. */
+  clears_hurdle: boolean;
   net_per_hour: number;
   /** The launch odds at which the plan breaks even; above 1 it cannot break even. */
   breakeven_odds: number;
@@ -527,19 +530,21 @@ export function farmEconomics(p: SnapshotProtocol, impliedValueUsd: number, laun
   const perFullOdds = (impliedValueUsd * FARM.drop_share) / FARM.farmers;
   const breakevenLaunch =
     launchOdds > 0 ? ((costing.fees_usd + costing.carry_usd) * FARM.farmers) / (launchOdds * FARM.drop_share) : Number.POSITIVE_INFINITY;
-  // The time hurdle: the farmer's hands-on hours at $25 each. A Farm verdict
-  // needs the cash net to clear it — a plan that pays before time but not
-  // after it is Marginal, not a Farm.
+  // The time hurdle, kept as a separate screen: the farmer's hands-on hours
+  // at $25 each. The Farm verdict reads the cash net (net > 0); a plan that
+  // pays before time but not after it is still a Farm, and the hurdle's
+  // result is printed on the row so the stricter read is visible too.
   const netAfterTime = net - costing.hours * FARM.time_hurdle_usd_per_hour;
   return {
     ...costing,
     gross_usd: gross,
     net_usd: net,
     net_after_time_usd: netAfterTime,
+    clears_hurdle: netAfterTime > 0,
     net_per_hour: net / costing.hours,
     breakeven_odds: perFullOdds > 0 ? (costing.fees_usd + costing.carry_usd) / perFullOdds : Number.POSITIVE_INFINITY,
     breakeven_launch_usd: Number.isFinite(breakevenLaunch) ? breakevenLaunch : 1e15,
-    pays: netAfterTime > 0,
+    pays: net > 0,
   };
 }
 
@@ -1856,6 +1861,9 @@ export interface RadarData {
   exit_drop_pct: number;
   /** Board rows whose farm plan pays on the model. */
   worth_farming: number;
+  /** Board rows that also clear the full T-bill + $25/hr hurdle — a separate
+   * screen on the row, printed next to the farm count, never the verdict. */
+  hurdle_cleared: number;
 }
 
 function round4(x: number): number {
@@ -2058,10 +2066,13 @@ export function buildRadar(snapshot: Snapshot, model: ModelConstants = MODEL): {
       ...row,
       econ: {
         ...econ,
-        // pays is re-derived from the rounded net-after-time that actually
-        // ships, so the headline worth-farming count and the board's verdict
-        // chips agree: Farm means the plan clears the T-bill carry AND $25/hr.
-        pays: Math.round(econ.net_after_time_usd) > 0,
+        // pays is re-derived from the rounded cash net that actually ships,
+        // so the headline worth-farming count and the board's verdict chips
+        // agree: Farm means the cash net after the capital carry is positive.
+        // clears_hurdle is re-derived the same way from the rounded
+        // net-after-time — a separate screen on the row, never the verdict.
+        pays: Math.round(econ.net_usd) > 0,
+        clears_hurdle: Math.round(econ.net_after_time_usd) > 0,
         position_usd: Math.round(econ.position_usd),
         fees_usd: Math.round(econ.fees_usd * 100) / 100,
         carry_usd: Math.round(econ.carry_usd * 100) / 100,
@@ -2263,6 +2274,7 @@ export function buildRadar(snapshot: Snapshot, model: ModelConstants = MODEL): {
     fit_families: fitFamilyNames(curveModel),
     exit_drop_pct: Math.round(weeklyDropP5(snapshot) * 100) / 100,
     worth_farming: rows.filter((r) => r.econ.pays).length,
+    hurdle_cleared: rows.filter((r) => r.econ.clears_hurdle).length,
   };
   return { board, radar };
 }

@@ -42,13 +42,13 @@
   function el(id) { return document.getElementById(id); }
 
   // The farm verdict, one rule for the board chips and the detail view alike:
-  // Farm when the modelled plan clears the T-bill carry AND $25 an hour (the
-  // net after time is the verdict's number); Marginal when it pays before the
-  // time hurdle, or a launch chance ten points better than the model's odds
-  // would flip it; else Skip.
+  // Farm when the modelled plan pays on cash net (after the capital carry);
+  // the $25/hr time hurdle is a separate screen on the row, not the verdict.
+  // Marginal when it loses but a launch chance ten points better than the
+  // model's odds would flip it; else Skip.
   function verdictOf(r) {
-    if (r.econ.net_after_time_usd > 0) return 'farm';
-    if (r.econ.net_usd > 0 || r.econ.breakeven_odds <= r.launch_odds + 0.10) return 'marginal';
+    if (r.econ.net_usd > 0) return 'farm';
+    if (r.econ.breakeven_odds <= r.launch_odds + 0.10) return 'marginal';
     return 'skip';
   }
   var VLABEL = { farm: 'FARM', marginal: 'MARGINAL', skip: 'SKIP' };
@@ -61,7 +61,7 @@
     ['Range honesty, measured', Math.round(V.band_coverage_25_75 * 100) + '% / ' + Math.round(V.band_coverage_10_90 * 100) + '%', 'of held-out caps inside the bands', ''],
     ['Token odds, five-fold', 'Brier ' + V.odds.brier.toFixed(3) + ' · AUC ' + V.odds.auc.toFixed(2), 'against ' + V.odds.brier_base.toFixed(3) + ' for the base rate', ''],
     ['Terms survived', V.terms_survived + ' of ' + V.terms_tested, 'the losers are printed below', 'teal'],
-    ['Worth farming on the model', D.worth_farming + ' of ' + D.counts.board_rows, 'plans clearing the $25/hr time hurdle', ''],
+    ['Worth farming on the model', D.worth_farming + ' of ' + D.counts.board_rows, 'cash-positive farms — ' + D.hurdle_cleared + ' clear the full T-bill + $25/hr hurdle', ''],
     ['Watchlist covered', D.counts.watchlist + ' / ' + D.counts.watchlist, 'every watched protocol ranked', 'teal'],
   ].map(function (s) {
     return '<div class="stat"><div class="num ' + s[3] + '">' + esc(s[1]) + '</div><div class="lab">' + esc(s[0]) + '</div><div class="sub">' + esc(s[2]) + '</div></div>';
@@ -259,9 +259,9 @@
     setTimeout(function () { URL.revokeObjectURL(a.href); }, 500);
   }
   el('exp-csv').addEventListener('click', function () {
-    var lines = ['rank,name,category,tvl_usd,implied_value_usd,launch_odds,net_usd,net_per_hour,rank_lo,rank_hi'];
+    var lines = ['rank,name,category,tvl_usd,implied_value_usd,launch_odds,net_usd,net_per_hour,net_after_time_usd,clears_hurdle,rank_lo,rank_hi'];
     visible().forEach(function (r) {
-      lines.push([r.rank, '"' + r.name.replace(/"/g, '""') + '"', '"' + (r.category || '') + '"', r.tvl_usd, r.implied_value_usd, r.launch_odds, r.econ.net_usd, r.econ.net_per_hour, r.rank_lo, r.rank_hi].join(','));
+      lines.push([r.rank, '"' + r.name.replace(/"/g, '""') + '"', '"' + (r.category || '') + '"', r.tvl_usd, r.implied_value_usd, r.launch_odds, r.econ.net_usd, r.econ.net_per_hour, r.econ.net_after_time_usd, r.econ.clears_hurdle ? 1 : 0, r.rank_lo, r.rank_hi].join(','));
     });
     download('falcon-radar-board.csv', lines.join('\n') + '\n', 'text/csv');
   });
@@ -339,7 +339,7 @@
     var verdict =
       '<div class="verdict' + (E.pays ? ' pays' : ' costs') + '"><div class="v-head">Farm verdict — ' +
       (E.pays ? '<b>PAYS ON THE MODEL</b>' : '<b>COSTS MORE THAN THE MODELLED DROP</b>') +
-      ' <span class="v-sub">net after the 5%/yr capital carry AND the $25/hr time hurdle is the headline; every figure is this row\u2019s own plan, costed</span></div>' +
+      ' <span class="v-sub">cash net after the 5%/yr capital carry is the headline; the $25/hr time hurdle is a separate screen in the grid below — every figure is this row\u2019s own plan, costed</span></div>' +
       '<div class="detail-grid">' +
       '<div class="cell"><div class="k">Position (band midpoint)</div><div class="v">' + usd(E.position_usd) + '</div></div>' +
       '<div class="cell"><div class="k">Fees, ' + FA.weeks + '-week plan</div><div class="v">' + usd(E.fees_usd) + '</div></div>' +
@@ -351,6 +351,7 @@
       '<div class="cell"><div class="k">Break-even, two forms</div><div class="v sm">odds ' + (E.breakeven_odds > 1 ? 'never' : opct(E.breakeven_odds)) + ' · launch worth ' + usdShort(E.breakeven_launch_usd) + '</div></div>' +
       '<div class="cell"><div class="k">Time at $25/hr</div><div class="v">' + usd(Math.round(E.hours * FA.time_hurdle_usd_per_hour)) + '</div></div>' +
       '<div class="cell"><div class="k">Net after time</div><div class="v">' + usd(E.net_after_time_usd) + '</div></div>' +
+      '<div class="cell"><div class="k">Clears the $25/hr hurdle</div><div class="v">' + (E.clears_hurdle ? 'Yes' : 'No') + '</div></div>' +
       '</div>' +
       '<p class="v-assump">Exit trigger: <b>stop adding if TVL falls under ' + usd(r.exit_trigger_tvl) + '</b> — one fifth-percentile bad week (' + D.exit_drop_pct.toFixed(1) + '% over seven days, the snapshot\u2019s own change distribution) takes it there. Break-even reads two ways: the plan pays if the launch chance beats ' + (E.breakeven_odds > 1 ? 'any attainable odds — it cannot, at this size' : opct(E.breakeven_odds)) + ', or if the launch is worth ' + usd(E.breakeven_launch_usd) + ' at the model\u2019s odds. The time hurdle values the plan\u2019s hands-on hours at $25 each — a stated assumption, not a market figure; the cash net in the grid is printed before it, so the hurdle\u2019s effect on this row is visible. Modelled drop = launch odds × value if it launches × the early-user allocation ÷ qualifying wallets; fees are the plan\u2019s ' + Math.round(E.tx_total) + ' transactions at the mid-band cost of its main chain. Move the sliders — the cash net and net per hour recompute live (fees and hours rescale with the horizon; carry with the position and horizon); the net after time in the grid is the base plan\u2019s:</p>' +
       '<div class="sliders">' +
