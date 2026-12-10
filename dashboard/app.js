@@ -42,11 +42,13 @@
   function el(id) { return document.getElementById(id); }
 
   // The farm verdict, one rule for the board chips and the detail view alike:
-  // Farm when the modelled plan pays; Marginal when it loses but a launch
-  // chance ten points better than the model's odds would flip it; else Skip.
+  // Farm when the modelled plan clears the T-bill carry AND $25 an hour (the
+  // net after time is the verdict's number); Marginal when it pays before the
+  // time hurdle, or a launch chance ten points better than the model's odds
+  // would flip it; else Skip.
   function verdictOf(r) {
-    if (r.econ.net_usd > 0) return 'farm';
-    if (r.econ.breakeven_odds <= r.launch_odds + 0.10) return 'marginal';
+    if (r.econ.net_after_time_usd > 0) return 'farm';
+    if (r.econ.net_usd > 0 || r.econ.breakeven_odds <= r.launch_odds + 0.10) return 'marginal';
     return 'skip';
   }
   var VLABEL = { farm: 'FARM', marginal: 'MARGINAL', skip: 'SKIP' };
@@ -59,7 +61,7 @@
     ['Range honesty, measured', Math.round(V.band_coverage_25_75 * 100) + '% / ' + Math.round(V.band_coverage_10_90 * 100) + '%', 'of held-out caps inside the bands', ''],
     ['Token odds, five-fold', 'Brier ' + V.odds.brier.toFixed(3) + ' · AUC ' + V.odds.auc.toFixed(2), 'against ' + V.odds.brier_base.toFixed(3) + ' for the base rate', ''],
     ['Terms survived', V.terms_survived + ' of ' + V.terms_tested, 'the losers are printed below', 'teal'],
-    ['Worth farming on the model', D.worth_farming + ' of ' + D.counts.board_rows, 'plans with a positive net', ''],
+    ['Worth farming on the model', D.worth_farming + ' of ' + D.counts.board_rows, 'plans clearing the $25/hr time hurdle', ''],
     ['Watchlist covered', D.counts.watchlist + ' / ' + D.counts.watchlist, 'every watched protocol ranked', 'teal'],
   ].map(function (s) {
     return '<div class="stat"><div class="num ' + s[3] + '">' + esc(s[1]) + '</div><div class="lab">' + esc(s[0]) + '</div><div class="sub">' + esc(s[2]) + '</div></div>';
@@ -88,7 +90,8 @@
     '<h2>Priced on a fitted size curve — not a flat multiple</h2>' +
     '<p>A flat cap/TVL multiple assumes market cap grows in proportion to TVL. Fitted freely on the snapshot\u2019s ' + C.peers + ' priced peers, it does not: ' +
     '<code>implied = 10^(' + C.intercept.toFixed(3) + ' + ' + C.slope.toFixed(3) + ' × log10 TVL)</code> — slope ' + C.slope.toFixed(2) + ', not 1, so the fair multiple falls as TVL grows and a median-multiple board overvalues the largest protocols several-fold (one monotone curve sets both price and board order). ' +
-    'The fit is Huber-robust. Category, growth, age and reach adjustments were each tried and none survived — the curve alone is the price; the table below shows the losers.</p>' +
+    'The fit is least squares: it won the tournament on both held-out folds against the Huber-robust fit — leave-one-out ' + miss(V.miss_full) + ' against ' + miss(V.curve.huber_loo_miss) + ', walk-forward ' + miss(V.walk_forward.miss_full) + ' against ' + miss(V.curve.huber_wf_miss) + ' — same ' + C.peers + ' peers, same folds, no retuning, so least squares leads and Huber is printed below as the robust reference (10^(' + V.curve.huber_intercept.toFixed(3) + ' + ' + V.curve.huber_slope.toFixed(3) + ' × log10 TVL)). ' +
+    'Category, growth, age and reach adjustments were each tried and none survived — the curve alone is the price; the table below shows the losers.</p>' +
     '<div class="cats">' + catBits + '</div>' +
     '<p class="refit" id="refit-line">Refitting the curve in this browser from the priced peers…</p>';
 
@@ -109,6 +112,9 @@
     return '<tr><td class="name">' + esc(t.label) + '</td><td>' + t.brier.toFixed(3) + '</td><td>' + t.auc.toFixed(3) + '</td><td>' + (t.kept ? chip.kept : chip.unproven) + '</td></tr>';
   }).join('');
   var WF = V.walk_forward;
+  var calRows = V.odds_calibration.map(function (b, i) {
+    return '<tr><td class="name">Decile ' + (i + 1) + ' — predicted ' + (b.lo * 100).toFixed(1) + '% to ' + (b.hi * 100).toFixed(1) + '%</td><td>' + b.n + '</td><td>' + (b.predicted * 100).toFixed(1) + '%</td><td>' + (b.realised * 100).toFixed(1) + '%</td></tr>';
+  }).join('');
   el('validation').innerHTML =
     '<h2>The tournaments — every term had to earn its place</h2>' +
     '<p>Scored out-of-fold: leave-one-out (price each peer blind) and walk-forward (fit on the ' + WF.train + ' peers listed before ' + esc(WF.cutoff) + ', score the ' + WF.test + ' later); a term joined only by cutting <b>both</b> misses ≥1%. ' +
@@ -118,6 +124,8 @@
     '<button type="button" class="toggle" id="tests-toggle">Show the odds tournament and the full test notes</button>' +
     '<div id="tests-more" hidden>' +
     '<table class="ftable tourn"><thead><tr><th class="name">Odds model — blocks added in order (five-fold)</th><th>Brier</th><th>AUC</th><th>Verdict</th></tr></thead><tbody>' + oddsRows + '</tbody></table>' +
+    '<table class="ftable tourn"><thead><tr><th class="name">Odds calibration — out-of-fold, by predicted decile</th><th>n</th><th>Mean predicted</th><th>Actually launched</th></tr></thead><tbody>' + calRows + '</tbody></table>' +
+    '<p>Calibration, the same out-of-fold predictions as the Brier/AUC above, cut a different way: each decile holds about 76 protocols, so one protocol moves a bucket\u2019s realised rate by about 1.3 points — read the shape (low deciles near zero, high deciles near the top), not the second decimal. A calibrated model has predicted and realised close in every bucket; where a bucket is off, that is the model\u2019s own admission, printed here rather than averaged away.</p>' +
     '<p>Odds walk-forward is the honest weak spot, and it is weak for a reason that is not a fitting defect: at the ' + esc(V.odds_wf.cutoff) + ' split the winning odds model scores Brier <b>' + V.odds_wf.brier.toFixed(3) + '</b> on the later cohort — worse than that cohort\u2019s own base rate (' + V.odds_wf.brier_base.toFixed(3) + '), AUC ' + V.odds_wf.auc.toFixed(2) + ' — because the later-listed cohort tokenised at a different rate than the earlier one taught the model to expect. At the median listing date (' + esc(V.odds_wf_median.cutoff) + ') it scores Brier ' + V.odds_wf_median.brier.toFixed(3) + ' against a base rate of ' + V.odds_wf_median.brier_base.toFixed(3) + ', AUC ' + V.odds_wf_median.auc.toFixed(2) + '. The cross-validated scores above are the headline; these are printed because a model that hides its weak split is not evidence.</p>' +
     '<p>How the bands are read: each row\u2019s P25–P75 and P10–P90 are the winning curve\u2019s own leave-one-out residual quantiles, so their measured coverage — ' + Math.round(V.band_coverage_25_75 * 100) + '% and ' + Math.round(V.band_coverage_10_90 * 100) + '% of held-out caps — is honest by construction. The price of that honesty is width: the middle band spans ' + miss(V.curve.band_width_25_75) + ', the wide one ' + miss(V.curve.band_width_10_90) + '. Peer outcomes really are that dispersed; a narrower band would be a lie, and an earlier version of this board printed one (32% / 49% coverage) — it has been replaced, not defended.</p>' +
     '<p>' + V.peers_in_pool + ' peers stand in the pools; ' + V.peers_scored + ' carry a recorded cap above $0 and can be scored — the other ' + V.peers_zero_cap + ' are recorded at exactly $0, stand in the pools as the model takes them, and cannot be scored against. Rank ranges come from 200 bootstrap refits of the curve (fixed seed): because the price is one monotone curve of TVL, the order is stable under refitting and the ranges are narrow — the uncertainty lives in the value bands, not the order.</p>' +
@@ -134,6 +142,9 @@
     var lanes = r.lanes ? '<br><span class="ex">Lanes: ' + r.lanes.map(function (l) { return esc(l.label) + ' ' + l.count; }).join(' · ') + '</span>' : '';
     return '<li><b>' + r.count + '</b> — ' + esc(r.label) + lanes + (ex ? '<br><span class="ex">Largest set aside: ' + ex + '</span>' : '') + '</li>';
   }).join('');
+  var X = D.exclusions;
+  var liveTop = X.live_top.map(function (p) { return esc(p.name) + ' (' + usdShort(p.mcap_usd) + ')'; }).join(' · ');
+  var offNames = X.off_list.map(function (p) { return esc(p.name) + ' (' + usdShort(p.tvl_usd) + ')'; }).join(' · ');
   el('accounting').innerHTML =
     '<h2>Every protocol accounted for — ' + A.total + ' of ' + A.total + '</h2>' +
     '<div class="bar">' + barSeg(A.ranked, 'ranked', 'Ranked on the board') + barSeg(A.live_token, 'live', 'Already have a token') + barSeg(A.set_aside, 'aside', 'Set aside by the launch screen') + '</div>' +
@@ -143,6 +154,10 @@
     '<span><i class="dot aside"></i><b>' + A.set_aside + ' set aside</b> — pre-token, but screened out for one stated reason each:</span>' +
     '</div>' +
     '<ul class="reasons">' + reasonRows + '</ul>' +
+    '<div class="panels">' +
+    '<div class="panel"><h3>Never ranked: ' + X.live_token_count + ' protocols that already trade</h3><p>They are the pricing evidence, never the board — ranking them as pre-token launches would price traded tokens as launches, which is the screen\u2019s whole point. Largest by market cap: ' + liveTop + '.</p></div>' +
+    '<div class="panel"><h3>Ranked but not on the watchlist: ' + X.off_list_count + ' above the $50M floor</h3><p>Badged OFF-LIST on the board, priced by the same curve and the same odds model as the watchlist: ' + offNames + '. The other ' + X.below_floor_count + ' ranked rows sit below the floor — the early ones the radar exists to find.</p></div>' +
+    '</div>' +
     '<p class="selfcheck">Self-check, recomputed at build time from the board this run produced: ' + S.board_rows + ' rows · ranks 1–' + S.board_rows + (S.ranks_in_order ? ' in order' : ' OUT OF ORDER') + ' · implied values total ' + usd(S.implied_total_usd) + ' · watchlist ' + S.watchlist_covered + '/' + D.counts.watchlist + ' · ' + S.accounted + '/' + S.protocols + ' protocols accounted · board checksum ' + esc(S.checksum) + '</p>';
 
   // --- controls ------------------------------------------------------------------
@@ -200,7 +215,7 @@
     rows.forEach(function (r) {
       var v = verdictOf(r);
       html += '<tr data-slug="' + esc(r.slug) + '"><td>' + r.rank + '</td>' +
-        '<td class="name"><strong>' + esc(r.name) + '</strong>' + (r.watchlist ? '<span class="badge">WATCHLIST</span>' : '') + '</td>' +
+        '<td class="name"><strong>' + esc(r.name) + '</strong>' + (r.watchlist ? '<span class="badge">WATCHLIST</span>' : (r.tvl_usd >= D.floor_usd ? '<span class="badge off">OFF-LIST</span>' : '')) + '</td>' +
         '<td class="name cat">' + esc(r.category || 'Uncategorised') + '</td>' +
         '<td class="num">' + usdShort(r.tvl_usd) + '</td>' +
         '<td>' + pct(r.change_7d) + '</td>' +
@@ -291,7 +306,7 @@
     }).join(' · ');
     var chainRows = [
       ['TVL, sealed snapshot', 'as recorded', usd(r.tvl_usd), 'DefiLlama snapshot of ' + esc(D.as_of) + '; nothing on this page comes from anywhere else'],
-      ['Size curve', '10^(' + C.intercept.toFixed(3) + ' + ' + C.slope.toFixed(3) + ' × ' + logTvl.toFixed(2) + ')', usd(r.implied_value_usd), 'Huber fit on ' + C.peers + ' priced peers; held-out miss ' + miss(V.miss_full) + ' (coefficients printed to three decimals; the running value is the build\u2019s unrounded price)'],
+      ['Size curve', '10^(' + C.intercept.toFixed(3) + ' + ' + C.slope.toFixed(3) + ' × ' + logTvl.toFixed(2) + ')', usd(r.implied_value_usd), 'Least-squares fit on ' + C.peers + ' priced peers (Huber-robust refit in the model panel); held-out miss ' + miss(V.miss_full) + ' (coefficients printed to three decimals; the running value is the build\u2019s unrounded price)'],
       ['Adjustment terms', '× 1.00', usd(r.implied_value_usd), 'Category, growth, age and reach terms were tried against the curve and not kept — the tournament above is the evidence'],
       ['Value if it launches', 'the curve\u2019s price', usd(r.implied_value_usd), 'Range P25–P75 ' + usdShort(r.value_p25) + ' – ' + usdShort(r.value_p75) + ' · P10–P90 ' + usdShort(r.value_p10) + ' – ' + usdShort(r.value_p90) + ', from held-out residuals'],
       ['Token odds', '× ' + opct(r.launch_odds), usd(Math.round(r.launch_odds * r.implied_value_usd)), 'Odds model (Brier ' + V.odds.brier.toFixed(3) + ', AUC ' + V.odds.auc.toFixed(2) + ', five-fold) — the share of look-alikes that already trade'],
@@ -324,7 +339,7 @@
     var verdict =
       '<div class="verdict' + (E.pays ? ' pays' : ' costs') + '"><div class="v-head">Farm verdict — ' +
       (E.pays ? '<b>PAYS ON THE MODEL</b>' : '<b>COSTS MORE THAN THE MODELLED DROP</b>') +
-      ' <span class="v-sub">net after the 5%/yr capital carry — the T-bill proxy — is the headline; every figure is this row\u2019s own plan, costed</span></div>' +
+      ' <span class="v-sub">net after the 5%/yr capital carry AND the $25/hr time hurdle is the headline; every figure is this row\u2019s own plan, costed</span></div>' +
       '<div class="detail-grid">' +
       '<div class="cell"><div class="k">Position (band midpoint)</div><div class="v">' + usd(E.position_usd) + '</div></div>' +
       '<div class="cell"><div class="k">Fees, ' + FA.weeks + '-week plan</div><div class="v">' + usd(E.fees_usd) + '</div></div>' +
@@ -334,8 +349,10 @@
       '<div class="cell"><div class="k">Net after carry</div><div class="v" id="v-net">' + usd(E.net_usd) + '</div></div>' +
       '<div class="cell"><div class="k">Net per hour</div><div class="v" id="v-nph">' + usd(E.net_per_hour) + '</div></div>' +
       '<div class="cell"><div class="k">Break-even, two forms</div><div class="v sm">odds ' + (E.breakeven_odds > 1 ? 'never' : opct(E.breakeven_odds)) + ' · launch worth ' + usdShort(E.breakeven_launch_usd) + '</div></div>' +
+      '<div class="cell"><div class="k">Time at $25/hr</div><div class="v">' + usd(Math.round(E.hours * FA.time_hurdle_usd_per_hour)) + '</div></div>' +
+      '<div class="cell"><div class="k">Net after time</div><div class="v">' + usd(E.net_after_time_usd) + '</div></div>' +
       '</div>' +
-      '<p class="v-assump">Exit trigger: <b>stop adding if TVL falls under ' + usd(r.exit_trigger_tvl) + '</b> — one fifth-percentile bad week (' + D.exit_drop_pct.toFixed(1) + '% over seven days, the snapshot\u2019s own change distribution) takes it there. Break-even reads two ways: the plan pays if the launch chance beats ' + (E.breakeven_odds > 1 ? 'any attainable odds — it cannot, at this size' : opct(E.breakeven_odds)) + ', or if the launch is worth ' + usd(E.breakeven_launch_usd) + ' at the model\u2019s odds. Modelled drop = launch odds × value if it launches × the early-user allocation ÷ qualifying wallets; fees are the plan\u2019s ' + Math.round(E.tx_total) + ' transactions at the mid-band cost of its main chain. Move the sliders — the verdict recomputes live (fees and hours rescale with the horizon; carry with the position and horizon):</p>' +
+      '<p class="v-assump">Exit trigger: <b>stop adding if TVL falls under ' + usd(r.exit_trigger_tvl) + '</b> — one fifth-percentile bad week (' + D.exit_drop_pct.toFixed(1) + '% over seven days, the snapshot\u2019s own change distribution) takes it there. Break-even reads two ways: the plan pays if the launch chance beats ' + (E.breakeven_odds > 1 ? 'any attainable odds — it cannot, at this size' : opct(E.breakeven_odds)) + ', or if the launch is worth ' + usd(E.breakeven_launch_usd) + ' at the model\u2019s odds. The time hurdle values the plan\u2019s hands-on hours at $25 each — a stated assumption, not a market figure; the cash net in the grid is printed before it, so the hurdle\u2019s effect on this row is visible. Modelled drop = launch odds × value if it launches × the early-user allocation ÷ qualifying wallets; fees are the plan\u2019s ' + Math.round(E.tx_total) + ' transactions at the mid-band cost of its main chain. Move the sliders — the cash net and net per hour recompute live (fees and hours rescale with the horizon; carry with the position and horizon); the net after time in the grid is the base plan\u2019s:</p>' +
       '<div class="sliders">' +
       '<label>Drop share <input type="range" id="sl-share" min="0.25" max="3" step="0.25" value="' + FA.drop_share * 100 + '"><span id="sl-share-v"></span></label>' +
       '<label>Qualifying wallets <input type="range" id="sl-farmers" min="1000" max="50000" step="1000" value="' + FA.farmers + '"><span id="sl-farmers-v"></span></label>' +
@@ -349,7 +366,7 @@
     }).join('');
     el('detail').innerHTML =
       '<button class="close" id="detail-close">Close</button>' +
-      '<h2>#' + r.rank + ' — ' + esc(r.name) + (r.watchlist ? '<span class="badge">WATCHLIST</span>' : '') + '</h2>' +
+      '<h2>#' + r.rank + ' — ' + esc(r.name) + (r.watchlist ? '<span class="badge">WATCHLIST</span>' : (r.tvl_usd >= D.floor_usd ? '<span class="badge off">OFF-LIST</span>' : '')) + '</h2>' +
       '<p class="sub">' + esc(r.category || 'Uncategorised') + ' · on ' + esc((r.chains || []).join(', ') || 'one chain') + ' · tracked by DefiLlama for ' + ageLabel(r.age_days) + ' with no token · rank range ' + r.rank_lo + '–' + r.rank_hi + ' across 200 bootstrap refits</p>' +
       '<div class="detail-grid">' +
       '<div class="cell"><div class="k">If it launches</div><div class="v">' + usd(r.implied_value_usd) + '</div></div>' +
@@ -455,13 +472,15 @@
     if (!line || !D.fit_peers || !D.fit_peers.length) return;
     var xs = D.fit_peers.map(function (p) { return p[0]; });
     var ys = D.fit_peers.map(function (p) { return p[1]; });
-    var w = huber2(xs, ys);
-    // Leave-one-out in the browser too: residuals, band quantiles, coverage.
+    // Least squares is the headline fit; Huber-robust is the reference, on the same peers.
+    var w = ols2(xs, ys);
+    var wh = huber2(xs, ys);
+    // Leave-one-out in the browser too, with the headline fit: residuals, band quantiles, coverage.
     var residuals = [];
     for (var i = 0; i < xs.length; i++) {
       var tx = xs.filter(function (_, j) { return j !== i; });
       var ty = ys.filter(function (_, j) { return j !== i; });
-      var wi = huber2(tx, ty);
+      var wi = ols2(tx, ty);
       residuals.push(wi[0] + wi[1] * xs[i] - ys[i]);
     }
     var q25 = quantileOf(residuals, 0.25), q75 = quantileOf(residuals, 0.75);
@@ -475,9 +494,10 @@
       if (pred === r.implied_value_usd) exact++;
       if (Math.abs(pred - r.implied_value_usd) <= Math.max(1, r.implied_value_usd * 0.001)) within++;
     });
-    line.innerHTML = 'Refitted in this browser from the ' + xs.length + ' priced peers: slope <b>' + w[1].toFixed(3) + '</b>, intercept <b>' + w[0].toFixed(3) + '</b> ' +
+    line.innerHTML = 'Refitted in this browser from the ' + xs.length + ' priced peers: least squares slope <b>' + w[1].toFixed(3) + '</b>, intercept <b>' + w[0].toFixed(3) + '</b> ' +
       '(the build\u2019s fit: ' + C.slope.toFixed(3) + ' / ' + C.intercept.toFixed(3) + ') — <b>' + within + ' of ' + D.rows.length + '</b> board values reproduced within 0.1%, ' +
       'band coverage re-measured at ' + Math.round(cover(q25, q75) * 100) + '% / ' + Math.round(cover(q10, q90) * 100) + '% (build: ' + Math.round(V.band_coverage_25_75 * 100) + '% / ' + Math.round(V.band_coverage_10_90 * 100) + '%). ' +
+      'The Huber-robust fit on the same peers: slope ' + wh[1].toFixed(3) + ', intercept ' + wh[0].toFixed(3) + ' (build: ' + V.curve.huber_slope.toFixed(3) + ' / ' + V.curve.huber_intercept.toFixed(3) + ') — the robust reference. ' +
       'Peer data: fit_peers in data.js, four-decimal rounding — hence the 0.1% tolerance (' + exact + ' rows exact to the dollar).';
   }
   refit();

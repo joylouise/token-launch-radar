@@ -73,7 +73,7 @@ export const MODEL: ModelConstants = {
   reach_max_extra: 10,
 };
 
-export const MODEL_VERSION = 'falcon-curve-3';
+export const MODEL_VERSION = 'falcon-curve-4';
 
 /** Categories that name a derivative of a token that already trades, never a launch of its own. */
 const DERIVATIVE_CATEGORIES = new Set([
@@ -452,6 +452,11 @@ export const FARM = {
   farmers: 10_000,
   /** Capital carry charged against the position, per year (a T-bill proxy). */
   carry_rate: 0.05,
+  /** The farmer's hands-on hour, valued at $25: a farm must clear the
+   * T-bill carry AND $25 an hour before it is called a farm. A stated
+   * assumption, not a market figure — the cash net is printed alongside,
+   * so the hurdle's effect on every row is visible. */
+  time_hurdle_usd_per_hour: 25,
 };
 
 /** Weekly workload of a plan's core action, per playbook: transactions and hands-on minutes. */
@@ -503,6 +508,9 @@ export function farmCosting(p: SnapshotProtocol): FarmCosting {
 export interface FarmEcon extends FarmCosting {
   gross_usd: number;
   net_usd: number;
+  /** Cash net after charging the farmer's hands-on hours at
+   * FARM.time_hurdle_usd_per_hour: the number the Farm verdict is read from. */
+  net_after_time_usd: number;
   net_per_hour: number;
   /** The launch odds at which the plan breaks even; above 1 it cannot break even. */
   breakeven_odds: number;
@@ -519,14 +527,19 @@ export function farmEconomics(p: SnapshotProtocol, impliedValueUsd: number, laun
   const perFullOdds = (impliedValueUsd * FARM.drop_share) / FARM.farmers;
   const breakevenLaunch =
     launchOdds > 0 ? ((costing.fees_usd + costing.carry_usd) * FARM.farmers) / (launchOdds * FARM.drop_share) : Number.POSITIVE_INFINITY;
+  // The time hurdle: the farmer's hands-on hours at $25 each. A Farm verdict
+  // needs the cash net to clear it — a plan that pays before time but not
+  // after it is Marginal, not a Farm.
+  const netAfterTime = net - costing.hours * FARM.time_hurdle_usd_per_hour;
   return {
     ...costing,
     gross_usd: gross,
     net_usd: net,
+    net_after_time_usd: netAfterTime,
     net_per_hour: net / costing.hours,
     breakeven_odds: perFullOdds > 0 ? (costing.fees_usd + costing.carry_usd) / perFullOdds : Number.POSITIVE_INFINITY,
     breakeven_launch_usd: Number.isFinite(breakevenLaunch) ? breakevenLaunch : 1e15,
-    pays: net > 0,
+    pays: netAfterTime > 0,
   };
 }
 
@@ -822,6 +835,19 @@ export interface OddsWalkForward {
   auc: number;
 }
 
+/** One bucket of the odds-calibration table: out-of-fold predictions in a
+ * predicted-probability decile, against the share that actually launched.
+ * Mean predicted vs realised — a model that is calibrated has the two close
+ * in every bucket. Buckets hold ~76 protocols each, so one protocol moves a
+ * bucket's realised rate by ~1.3 points: read the shape, not the decimals. */
+export interface OddsCalibrationBucket {
+  lo: number;
+  hi: number;
+  n: number;
+  predicted: number;
+  realised: number;
+}
+
 /** The odds model: cross-validated quality plus a predictor for any protocol in the snapshot. */
 export interface OddsModel {
   brier: number;
@@ -836,6 +862,8 @@ export interface OddsModel {
   /** Walk-forward at the dev-4 cutoff (2024-02-18) and at the median listing date. */
   wf: OddsWalkForward;
   wf_median: OddsWalkForward;
+  /** Calibration of the winning model, from its out-of-fold predictions. */
+  calibration: OddsCalibrationBucket[];
   predict: (p: SnapshotProtocol) => number;
 }
 
@@ -879,15 +907,19 @@ export function buildOddsModel(snapshot: Snapshot): OddsModel {
       test: test.map((p) => ({ x: oddsFullFeatures(snapshot, train, p, trainBase, families, watchlist), y: hasToken(p) ? 1 : 0 })),
     });
   }
-  const cvScore = (blocks: readonly string[]): { brier: number; brier_base: number; auc: number } => {
+  // Out-of-fold predictions for a block set: each protocol scored by a fit
+  // that never saw it. cvScore scores them; the calibration table buckets them.
+  const cvPairs = (blocks: readonly string[]): { pred: number; y: number }[] => {
     const cols = oddsColumns(families, blocks);
     const pairs: { pred: number; y: number }[] = [];
     for (const { train, test } of foldFeatures) {
       const fit = fitLogisticCols(train, cols);
       for (const row of test) pairs.push({ pred: predictLogisticCols(fit, row.x, cols), y: row.y });
     }
-    return brierAuc(pairs, baseRate);
+    return pairs;
   };
+  const cvScore = (blocks: readonly string[]): { brier: number; brier_base: number; auc: number } =>
+    brierAuc(cvPairs(blocks), baseRate);
 
   const terms: OddsTerm[] = [];
   let blocks: string[] = [];
@@ -936,6 +968,22 @@ export function buildOddsModel(snapshot: Snapshot): OddsModel {
   const medianCutoff = datedSorted[Math.floor(datedSorted.length / 2)]!;
 
   const brierBase = all.reduce((s, p) => s + (baseRate - (hasToken(p) ? 1 : 0)) ** 2, 0) / all.length;
+  // Calibration: the winning model's out-of-fold predictions, cut into
+  // predicted-probability deciles against the realised launch rate. The
+  // buckets are built from the same held-out predictions as Brier/AUC —
+  // a different cut of the same evidence, not a second headline.
+  const oof = cvPairs(blocks).sort((a, b) => a.pred - b.pred);
+  const calibration: OddsCalibrationBucket[] = [];
+  for (let b = 0; b < 10; b++) {
+    const slice = oof.slice(Math.floor((b * oof.length) / 10), Math.floor(((b + 1) * oof.length) / 10));
+    calibration.push({
+      lo: slice[0]!.pred,
+      hi: slice[slice.length - 1]!.pred,
+      n: slice.length,
+      predicted: slice.reduce((s, r) => s + r.pred, 0) / slice.length,
+      realised: slice.reduce((s, r) => s + r.y, 0) / slice.length,
+    });
+  }
   return {
     brier: current.brier,
     brier_base: brierBase,
@@ -946,6 +994,7 @@ export function buildOddsModel(snapshot: Snapshot): OddsModel {
     terms,
     wf: walkForward('2024-02-18'),
     wf_median: walkForward(medianCutoff),
+    calibration,
     predict,
   };
 }
@@ -1045,8 +1094,12 @@ function missOf(predicted: number, actual: number): number {
 // forward-selection tournament: kept only if it cut BOTH the leave-one-out
 // median miss and the walk-forward median miss by at least 1%. On this
 // snapshot no candidate did, so the board is priced by the curve alone and
-// the losers are printed as tested-not-used. The fitting code below is the
-// same code the dashboard re-runs in the visitor's browser.
+// the losers are printed as tested-not-used. Dev-6 promotes the least-squares
+// (OLS) fit to the headline: in dev-5's own tournament OLS won both held-out
+// folds against the Huber fit (LOO ×3.40 vs ×3.51, walk-forward ×3.01 vs ×3.18)
+// — same 128 peers, same folds, no retuning. Huber stays as the printed
+// robust reference, with its own numbers, in the model panel. The fitting code
+// below is the same code the dashboard re-runs in the visitor's browser.
 // ---------------------------------------------------------------------------
 
 /** Ordinary least squares via the normal equations (Gaussian elimination). */
@@ -1212,6 +1265,12 @@ export interface CurveModel {
   wf_train: number;
   wf_test: number;
   ols_loo_miss: number;
+  /** The Huber-robust fit on the same peers, kept as the printed reference:
+   * same tournament, worse held-out numbers — that is why OLS leads. */
+  huber_intercept: number;
+  huber_slope: number;
+  huber_loo_miss: number;
+  huber_wf_miss: number;
   /** Leave-one-out residual quantiles in log10 space — the board's bands. */
   resid_q10: number;
   resid_q25: number;
@@ -1342,10 +1401,13 @@ export function buildCurveModel(snapshot: Snapshot): CurveModel {
   const measured = variants.map(measure);
   const byKey = new Map(measured.map((m) => [m.v.key, m]));
   const ols = byKey.get('ols')!;
-  let current = byKey.get('curve')!;
+  const huber = byKey.get('curve')!;
+  // Dev-6: OLS is the standing model — it won both folds of dev-5's own
+  // tournament. Terms must beat OLS on both folds by ≥1% to be kept.
+  let current = ols;
 
   // Forward selection over the candidate terms, in the variants' fixed order.
-  const keptKeys = new Set<string>(['curve']);
+  const keptKeys = new Set<string>(['ols']);
   for (const m of measured) {
     if (m.v.key === 'ols' || m.v.key === 'curve' || m.v.key === 'placebo') continue;
     if (m.loo <= current.loo * 0.99 && m.wf <= current.wf * 0.99) {
@@ -1364,7 +1426,7 @@ export function buildCurveModel(snapshot: Snapshot): CurveModel {
     const verdict: CurveTerm['verdict'] =
       m.v.key === 'placebo'
         ? 'rejected'
-        : m.v.key === 'ols'
+        : m.v.key === 'curve'
           ? 'reference'
           : keptKeys.has(m.v.key)
             ? 'kept'
@@ -1382,6 +1444,11 @@ export function buildCurveModel(snapshot: Snapshot): CurveModel {
     const X = rows.map((r) => winner.design(r, ctx));
     return winner.robust ? huberFit(X, rows.map((r) => r.y)) : olsFit(X, rows.map((r) => r.y));
   })();
+  // The Huber fit on the same peers, kept as the printed robust reference.
+  const huberWeights = huberFit(
+    rows.map((r) => [1, r.x]),
+    rows.map((r) => r.y),
+  );
   const residuals = rows.map((r, i) => current.looPreds[i]! - r.y);
   const q = (at: number): number => quantile(residuals, at);
   const inBand = (lo: number, hi: number): number =>
@@ -1407,6 +1474,10 @@ export function buildCurveModel(snapshot: Snapshot): CurveModel {
     wf_train: wfTrain.length,
     wf_test: wfTest.length,
     ols_loo_miss: ols.loo,
+    huber_intercept: huberWeights[0]!,
+    huber_slope: huberWeights[1]!,
+    huber_loo_miss: huber.loo,
+    huber_wf_miss: huber.wf,
     resid_q10: q(0.1),
     resid_q25: q(0.25),
     resid_q75: q(0.75),
@@ -1492,6 +1563,11 @@ export interface CurveSummary {
   peers: number;
   loo_miss_clean: number;
   ols_loo_miss: number;
+  /** The Huber-robust reference fit, for the model panel and the refit line. */
+  huber_intercept: number;
+  huber_slope: number;
+  huber_loo_miss: number;
+  huber_wf_miss: number;
   band_width_25_75: number;
   band_width_10_90: number;
 }
@@ -1518,6 +1594,8 @@ export interface Validation {
   odds_terms: OddsTerm[];
   odds_wf: OddsWalkForward;
   odds_wf_median: OddsWalkForward;
+  /** The odds model's calibration: out-of-fold deciles, mean predicted vs realised. */
+  odds_calibration: OddsCalibrationBucket[];
   /** Candidate terms evaluated across both tournaments, and how many survived. */
   terms_tested: number;
   terms_survived: number;
@@ -1615,6 +1693,10 @@ export function buildValidation(
       peers: curve.peers,
       loo_miss_clean: curve.loo_miss_clean,
       ols_loo_miss: curve.ols_loo_miss,
+      huber_intercept: curve.huber_intercept,
+      huber_slope: curve.huber_slope,
+      huber_loo_miss: curve.huber_loo_miss,
+      huber_wf_miss: curve.huber_wf_miss,
       band_width_25_75: curve.band_width_25_75,
       band_width_10_90: curve.band_width_10_90,
     },
@@ -1622,6 +1704,7 @@ export function buildValidation(
     odds_terms: odds.terms,
     odds_wf: odds.wf,
     odds_wf_median: odds.wf_median,
+    odds_calibration: odds.calibration,
     terms_tested: termsTested,
     terms_survived: termsSurvived,
   };
@@ -1752,7 +1835,17 @@ export interface RadarData {
   validation: Validation;
   accounting: Accounting;
   selfcheck: SelfCheck;
-  farm_assumptions: { weeks: number; drop_share: number; farmers: number; carry_rate: number };
+  farm_assumptions: { weeks: number; drop_share: number; farmers: number; carry_rate: number; time_hurdle_usd_per_hour: number };
+  /** The two sets the board is NOT: the protocols that already trade (the
+   * pricing evidence, never ranked) and the ranked rows above the floor that
+   * are not on the watchlist — named, counted, with the reason each is out. */
+  exclusions: {
+    live_token_count: number;
+    live_top: { name: string; category: string | null; mcap_usd: number }[];
+    off_list_count: number;
+    off_list: { name: string; tvl_usd: number }[];
+    below_floor_count: number;
+  };
   /** The fitted size curve the board is priced from. */
   curve: { intercept: number; slope: number; peers: number };
   /** The priced peers as [log10 TVL, log10 cap, family index] — the raw material
@@ -1965,15 +2058,17 @@ export function buildRadar(snapshot: Snapshot, model: ModelConstants = MODEL): {
       ...row,
       econ: {
         ...econ,
-        // pays is re-derived from the rounded net that actually ships, so the
-        // headline worth-farming count and the board's verdict chips agree.
-        pays: Math.round(econ.net_usd) > 0,
+        // pays is re-derived from the rounded net-after-time that actually
+        // ships, so the headline worth-farming count and the board's verdict
+        // chips agree: Farm means the plan clears the T-bill carry AND $25/hr.
+        pays: Math.round(econ.net_after_time_usd) > 0,
         position_usd: Math.round(econ.position_usd),
         fees_usd: Math.round(econ.fees_usd * 100) / 100,
         carry_usd: Math.round(econ.carry_usd * 100) / 100,
         hours: Math.round(econ.hours * 10) / 10,
         gross_usd: Math.round(econ.gross_usd),
         net_usd: Math.round(econ.net_usd),
+        net_after_time_usd: Math.round(econ.net_after_time_usd),
         net_per_hour: Math.round(econ.net_per_hour * 100) / 100,
         breakeven_odds: Math.round(econ.breakeven_odds * 1000) / 1000,
         breakeven_launch_usd: Math.round(econ.breakeven_launch_usd),
@@ -2050,6 +2145,18 @@ export function buildRadar(snapshot: Snapshot, model: ModelConstants = MODEL): {
     checksum: checksumHex,
   };
 
+  // The two sets the board is NOT, named from this snapshot's own accounting:
+  // the traded-token set that prices the curve (never ranked), and the ranked
+  // rows above the $50M floor that are not on the watchlist (badged OFF-LIST).
+  const offListRows = rows.filter((r) => !r.watchlist && r.tvl_usd >= snapshot.floor_usd);
+  const exclusions = {
+    live_token_count: accounting.live_token,
+    live_top: peers.slice(0, 8).map((p) => ({ name: p.name, category: p.category, mcap_usd: p.mcap_usd })),
+    off_list_count: offListRows.length,
+    off_list: offListRows.map((r) => ({ name: r.name, tvl_usd: r.tvl_usd })),
+    below_floor_count: rows.filter((r) => r.tvl_usd < snapshot.floor_usd).length,
+  };
+
   const radar: RadarData = {
     model_version: MODEL_VERSION,
     as_of: snapshot.as_of,
@@ -2103,6 +2210,10 @@ export function buildRadar(snapshot: Snapshot, model: ModelConstants = MODEL): {
         peers: validation.curve.peers,
         loo_miss_clean: Math.round(validation.curve.loo_miss_clean * 100) / 100,
         ols_loo_miss: Math.round(validation.curve.ols_loo_miss * 100) / 100,
+        huber_intercept: Math.round(validation.curve.huber_intercept * 1000) / 1000,
+        huber_slope: Math.round(validation.curve.huber_slope * 1000) / 1000,
+        huber_loo_miss: Math.round(validation.curve.huber_loo_miss * 100) / 100,
+        huber_wf_miss: Math.round(validation.curve.huber_wf_miss * 100) / 100,
         band_width_25_75: Math.round(validation.curve.band_width_25_75 * 10) / 10,
         band_width_10_90: Math.round(validation.curve.band_width_10_90 * 10) / 10,
       },
@@ -2129,12 +2240,20 @@ export function buildRadar(snapshot: Snapshot, model: ModelConstants = MODEL): {
         brier_base: Math.round(validation.odds_wf_median.brier_base * 1000) / 1000,
         auc: Math.round(validation.odds_wf_median.auc * 1000) / 1000,
       },
+      odds_calibration: validation.odds_calibration.map((b) => ({
+        lo: Math.round(b.lo * 1000) / 1000,
+        hi: Math.round(b.hi * 1000) / 1000,
+        n: b.n,
+        predicted: Math.round(b.predicted * 1000) / 1000,
+        realised: Math.round(b.realised * 1000) / 1000,
+      })),
       terms_tested: validation.terms_tested,
       terms_survived: validation.terms_survived,
     },
     accounting,
     selfcheck,
-    farm_assumptions: { weeks: FARM.weeks, drop_share: FARM.drop_share, farmers: FARM.farmers, carry_rate: FARM.carry_rate },
+    exclusions,
+    farm_assumptions: { weeks: FARM.weeks, drop_share: FARM.drop_share, farmers: FARM.farmers, carry_rate: FARM.carry_rate, time_hurdle_usd_per_hour: FARM.time_hurdle_usd_per_hour },
     curve: {
       intercept: Math.round(curveModel.intercept * 1000) / 1000,
       slope: Math.round(curveModel.slope * 1000) / 1000,
